@@ -14,176 +14,46 @@ jobs:
     env:
       TITLE_ID: GMNI00001
       CONTENT_ID: UP0000-GMNI00001_00-GEMINIPKG0000001
-      APP_NAME: Gemini
-      APP_VERSION: "01.00"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install build and image tools
+      - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential python3-pil zip
+          sudo apt-get install -y build-essential
 
-      - name: Prepare sce_sys assets (if missing)
-        run: |
-          mkdir -p pkg-build/sce_sys
-          python3 - <<'PY'
-          import os
-          from PIL import Image, ImageDraw
-
-          icon_path = "pkg-build/sce_sys/icon0.png"
-          pic_path  = "pkg-build/sce_sys/pic0.png"
-
-          if not os.path.exists(icon_path):
-              img = Image.new("RGBA", (512, 512), (14, 14, 16, 255))
-              d = ImageDraw.Draw(img)
-              d.ellipse((96, 96, 416, 416), fill=(76, 141, 246, 255))
-              img.save(icon_path)
-
-          if not os.path.exists(pic_path):
-              img = Image.new("RGBA", (1920, 1080), (14, 14, 16, 255))
-              d = ImageDraw.Draw(img)
-              d.rectangle((0, 0, 1920, 24), fill=(76, 141, 246, 255))
-              img.save(pic_path)
-          PY
-
-      - name: Generate binary param.sfo
-        run: |
-          python3 - <<'PY'
-          import os, struct, sys
-
-          sfo_path = "pkg-build/param.sfo"
-          if os.path.exists(sfo_path) and os.path.getsize(sfo_path) > 256:
-              with open(sfo_path, "rb") as f:
-                  if f.read(4) == b"\x00PSF":
-                      print("Using existing valid param.sfo")
-                      sys.exit(0)
-
-          entries = [
-              ("APP_TYPE",           "uint32", 0),
-              ("APP_VER",            "utf8",   os.environ["APP_VERSION"]),
-              ("ATTRIBUTE",          "uint32", 0),
-              ("CATEGORY",           "utf8",   "gd"),
-              ("CONTENT_ID",         "utf8",   os.environ["CONTENT_ID"]),
-              ("DOWNLOAD_DATA_SIZE", "uint32", 0),
-              ("FORMAT",             "utf8",   "obs"),
-              ("SYSTEM_VER",         "uint32", 0),
-              ("TITLE",              "utf8",   os.environ["APP_NAME"]),
-              ("TITLE_ID",           "utf8",   os.environ["TITLE_ID"]),
-              ("VERSION",            "utf8",   os.environ["APP_VERSION"]),
-          ]
-          entries.sort(key=lambda x: x[0])
-
-          key_table = bytearray()
-          data_table = bytearray()
-          index_entries = []
-
-          for key, kind, val in entries:
-              key_offset = len(key_table)
-              key_table.extend(key.encode("utf-8") + b"\x00")
-              data_offset = len(data_table)
-
-              if kind == "utf8":
-                  raw = val.encode("utf-8") + b"\x00"
-                  fmt_code = 0x0204
-                  data_len = len(raw)
-                  max_len = data_len + ((4 - (data_len % 4)) % 4)
-                  padded = raw + (b"\x00" * (max_len - data_len))
-              else:
-                  padded = struct.pack("<I", int(val))
-                  fmt_code = 0x0404
-                  data_len = 4
-                  max_len = 4
-
-              data_table.extend(padded)
-              index_entries.append((key_offset, fmt_code, data_len, max_len, data_offset))
-
-          while len(key_table) % 4 != 0:
-              key_table.append(0)
-
-          header_size = 20
-          key_table_offset = header_size + len(index_entries) * 16
-          data_table_offset = key_table_offset + len(key_table)
-
-          header = struct.pack(
-              "<4sIIII",
-              b"\x00PSF",
-              0x0101,
-              key_table_offset,
-              data_table_offset,
-              len(index_entries),
-          )
-
-          out = bytearray(header)
-          for key_offset, fmt_code, data_len, max_len, data_offset in index_entries:
-              out.extend(struct.pack("<HHIII", key_offset, fmt_code, data_len, max_len, data_offset))
-          out.extend(key_table)
-          out.extend(data_table)
-
-          os.makedirs(os.path.dirname(sfo_path), exist_ok=True)
-          with open(sfo_path, "wb") as f:
-              f.write(out)
-          print(f"Generated {sfo_path} ({len(out)} bytes)")
-          PY
-
-      - name: Build binary and clean staged output
+      - name: Build binary
         run: |
           chmod +x build_pkg.sh
           ./build_pkg.sh
           rm -rf out/pkg-build
 
-      - name: Verify staged outputs
+      - name: Verify PKG inputs
         run: |
           test -f out/eboot.bin
-          test -s out/eboot.bin
-          test -f out/assets/app.css
-          python3 - <<'PY'
-          data = open("pkg-build/param.sfo", "rb").read()
-          assert len(data) > 256 and data[:4] == b"\x00PSF", f"Invalid param.sfo ({len(data)} bytes)"
-          print("Verified eboot.bin, app.css, and binary param.sfo")
-          PY
+          test -f pkg-build/project.gp4
+          test -f pkg-build/param.sfo
+          test -f pkg-build/sce_sys/icon0.png
+          test -f pkg-build/sce_sys/pic0.png
 
-      - name: Try packaging PS4 PKG if packager exists
-        id: pkg
+      - name: Package PS4 PKG
         run: |
           mkdir -p dist
-          PKG_BUILT=0
-
           if command -v pkg-build >/dev/null 2>&1; then
             pkg-build pkg-build/project.gp4 dist/
-            PKG_BUILT=1
           elif [ -f tools/build_pkg_linux.sh ]; then
             chmod +x tools/build_pkg_linux.sh
             ./tools/build_pkg_linux.sh out pkg-build dist
-            PKG_BUILT=1
-          fi
-
-          if [ "$PKG_BUILT" -eq 1 ] && compgen -G "dist/*.pkg" > /dev/null; then
-            echo "pkg_ready=true" >> "$GITHUB_OUTPUT"
           else
-            echo "pkg_ready=false" >> "$GITHUB_OUTPUT"
-            echo "No Linux PS4 PKG packager found; uploading clean staged bundle instead."
+            echo "ERROR: No PS4 PKG packager found (pkg-build or tools/build_pkg_linux.sh)."
+            exit 1
           fi
+          compgen -G "dist/*.pkg" > /dev/null
 
-      - name: Pack clean staged zip
-        if: steps.pkg.outputs.pkg_ready != 'true'
-        run: |
-          mkdir -p dist
-          zip -r "dist/${CONTENT_ID}-staged.zip" out pkg-build/project.gp4 pkg-build/sce_sys pkg-build/param.sfo
-
-      - name: Upload final PKG artifact
-        if: steps.pkg.outputs.pkg_ready == 'true'
+      - name: Upload PKG
         uses: actions/upload-artifact@v6
         with:
-          name: gemini-ps4-pkg-final
+          name: gemini-ps4-pkg
           path: dist/*.pkg
-          if-no-files-found: error
-
-      - name: Upload clean staged artifact
-        if: steps.pkg.outputs.pkg_ready != 'true'
-        uses: actions/upload-artifact@v6
-        with:
-          name: gemini-ps4-pkg-staged-clean
-          path: dist/*.zip
           if-no-files-found: error
