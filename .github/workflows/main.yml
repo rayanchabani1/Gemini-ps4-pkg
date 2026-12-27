@@ -1,15 +1,20 @@
-name: Build Gemini PS4 PKG
+name: Build Gemini PS4
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Create GitHub Release when PKG is built"
+        type: boolean
+        default: false
   push:
     branches: [ "main" ]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-pkg:
+  build-staged:
     runs-on: ubuntu-latest
     env:
       TITLE_ID: GMNI00001
@@ -23,13 +28,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential tar gzip
 
-      - name: Build binary
+      - name: Build binary and stage files
         run: |
           chmod +x build_pkg.sh
           ./build_pkg.sh
           rm -rf out/pkg-build
 
-      - name: Verify PKG inputs
+      - name: Verify inputs
         run: |
           test -f out/eboot.bin
           test -f pkg-build/project.gp4
@@ -37,16 +42,60 @@ jobs:
           test -f pkg-build/sce_sys/icon0.png
           test -f pkg-build/sce_sys/pic0.png
 
-      - name: Package PS4 PKG
+      - name: Create staged archive
         run: |
+          mkdir -p dist
+          tar -czf "dist/${CONTENT_ID}-staged.tar.gz" out pkg-build
+
+      - name: Upload staged artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: gemini-ps4-staged
+          path: dist/*-staged.tar.gz
+          if-no-files-found: error
+
+  package-pkg:
+    needs: build-staged
+    runs-on: ubuntu-latest
+    if: ${{ vars.PKG_TOOL_URL != '' }}
+    env:
+      TITLE_ID: GMNI00001
+      CONTENT_ID: UP0000-GMNI00001_00-GEMINIPKG0000001
+      PKG_TOOL_URL: ${{ vars.PKG_TOOL_URL }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Download staged artifact
+        uses: actions/download-artifact@v6
+        with:
+          name: gemini-ps4-staged
+          path: incoming
+
+      - name: Extract staged files
+        run: |
+          tar -xzf incoming/*-staged.tar.gz
+
+      - name: Install tools and package PKG
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl ca-certificates
           mkdir -p dist
           chmod +x tools/build_pkg_linux.sh
           ./tools/build_pkg_linux.sh out pkg-build dist
           compgen -G "dist/*.pkg" > /dev/null
 
-      - name: Upload PKG
+      - name: Upload PKG artifact
         uses: actions/upload-artifact@v6
         with:
           name: gemini-ps4-pkg
           path: dist/*.pkg
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0-${{ github.run_number }}
+          name: Gemini PS4 PKG (build ${{ github.run_number }})
+          files: dist/*.pkg
