@@ -1,0 +1,65 @@
+name: Build Gemini PS4 PKG
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-stage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build & image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3-pil
+
+      - name: Prepare placeholder sce_sys assets (if missing)
+        run: |
+          mkdir -p pkg-build/sce_sys
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw
+          icon_path = "pkg-build/sce_sys/icon0.png"
+          pic_path  = "pkg-build/sce_sys/pic0.png"
+
+          if not __import__("os").path.exists(icon_path):
+              img = Image.new("RGBA", (512, 512), (14, 14, 16, 255))
+              d = ImageDraw.Draw(img)
+              d.ellipse((96, 96, 416, 416), fill=(76, 141, 246, 255))
+              img.save(icon_path)
+
+          if not __import__("os").path.exists(pic_path):
+              img = Image.new("RGBA", (1920, 1080), (14, 14, 16, 255))
+              d = ImageDraw.Draw(img)
+              d.rectangle((0, 0, 1920, 24), fill=(76, 141, 246, 255))
+              img.save(pic_path)
+          PY
+
+      - name: Ensure placeholder param.sfo exists for staging check
+        run: |
+          if [ ! -f pkg-build/param.sfo ]; then
+            echo "PLACEHOLDER_PARAM_SFO" > pkg-build/param.sfo
+          fi
+
+      - name: Build and stage via Makefile & build_pkg.sh
+        env:
+          TITLE_ID: GMNI00001
+          CONTENT_ID: UP0000-GMNI00001_00-GEMINIPKG0000001
+        run: |
+          chmod +x build_pkg.sh
+          ./build_pkg.sh
+
+      - name: Upload staged PKG bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-ps4-pkg-staged
+          path: |
+            out/
+            pkg-build/project.gp4
+            pkg-build/sce_sys/
