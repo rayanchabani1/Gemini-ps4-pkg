@@ -1,0 +1,23 @@
+/* إخفاء أي عناصر واجهة إضافية أو أشرطة جانبية عند حقن التنسيق */
+html,
+body {
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  background: #0e0e10 !important;
+}
+
+header,
+nav,
+aside,
+footer,
+[role="banner"],
+[role="navigation"],
+[role="complementary"],
+.sidebar,
+.drawer,
+.toolbar,
+.ads,
+.promo {
+  display: none !important;
+}
