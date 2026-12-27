@@ -20,10 +20,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Install build & image tools
+      - name: Install build and image tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential python3-pil
+          sudo apt-get install -y build-essential python3-pil zip
 
       - name: Prepare sce_sys assets (if missing)
         run: |
@@ -48,38 +48,30 @@ jobs:
               img.save(pic_path)
           PY
 
-      - name: Build binary and stage clean out/ directory
-        run: |
-          chmod +x build_pkg.sh
-          ./build_pkg.sh
-          rm -rf out/pkg-build
-
-      - name: Generate real binary param.sfo
+      - name: Generate binary param.sfo
         run: |
           python3 - <<'PY'
           import os, struct, sys
 
           sfo_path = "pkg-build/param.sfo"
-          # إذا وُجد ملف param.sfo ثنائي حقيقي مسبقاً (حجمه أكبر من 256 بايت وليس نصاً وهمياً) لا نستبدله
           if os.path.exists(sfo_path) and os.path.getsize(sfo_path) > 256:
               with open(sfo_path, "rb") as f:
                   if f.read(4) == b"\x00PSF":
                       print("Using existing valid param.sfo")
                       sys.exit(0)
 
-          # بناء ملف PSF/SFO قياسي للـ PS4 (CATEGORY=gd, TITLE_ID, VERSION, APP_VER, ATTRIBUTE)
           entries = [
-              ("APP_TYPE",      "uint32", 0),
-              ("APP_VER",       "utf8",   os.environ["APP_VERSION"]),
-              ("ATTRIBUTE",     "uint32", 0),
-              ("CATEGORY",      "utf8",   "gd"),
-              ("CONTENT_ID",    "utf8",   os.environ["CONTENT_ID"]),
+              ("APP_TYPE",           "uint32", 0),
+              ("APP_VER",            "utf8",   os.environ["APP_VERSION"]),
+              ("ATTRIBUTE",          "uint32", 0),
+              ("CATEGORY",           "utf8",   "gd"),
+              ("CONTENT_ID",         "utf8",   os.environ["CONTENT_ID"]),
               ("DOWNLOAD_DATA_SIZE", "uint32", 0),
-              ("FORMAT",        "utf8",   "obs"),
-              ("SYSTEM_VER",    "uint32", 0),
-              ("TITLE",         "utf8",   os.environ["APP_NAME"]),
-              ("TITLE_ID",      "utf8",   os.environ["TITLE_ID"]),
-              ("VERSION",       "utf8",   os.environ["APP_VERSION"]),
+              ("FORMAT",             "utf8",   "obs"),
+              ("SYSTEM_VER",         "uint32", 0),
+              ("TITLE",              "utf8",   os.environ["APP_NAME"]),
+              ("TITLE_ID",           "utf8",   os.environ["TITLE_ID"]),
+              ("VERSION",            "utf8",   os.environ["APP_VERSION"]),
           ]
           entries.sort(key=lambda x: x[0])
 
@@ -90,8 +82,8 @@ jobs:
           for key, kind, val in entries:
               key_offset = len(key_table)
               key_table.extend(key.encode("utf-8") + b"\x00")
-
               data_offset = len(data_table)
+
               if kind == "utf8":
                   raw = val.encode("utf-8") + b"\x00"
                   fmt_code = 0x0204
@@ -107,7 +99,6 @@ jobs:
               data_table.extend(padded)
               index_entries.append((key_offset, fmt_code, data_len, max_len, data_offset))
 
-          # محاذاة key_table إلى 4 بايت
           while len(key_table) % 4 != 0:
               key_table.append(0)
 
@@ -136,32 +127,63 @@ jobs:
           print(f"Generated {sfo_path} ({len(out)} bytes)")
           PY
 
-      - name: Verify param.sfo is valid PSF binary
+      - name: Build binary and clean staged output
         run: |
+          chmod +x build_pkg.sh
+          ./build_pkg.sh
+          rm -rf out/pkg-build
+
+      - name: Verify staged outputs
+        run: |
+          test -f out/eboot.bin
+          test -s out/eboot.bin
+          test -f out/assets/app.css
           python3 - <<'PY'
-          p = "pkg-build/param.sfo"
-          data = open(p, "rb").read()
-          assert len(data) > 256 and data[:4] == b"\x00PSF", f"Invalid param.sfo: {len(data)} bytes"
-          print("param.sfo verified OK")
+          data = open("pkg-build/param.sfo", "rb").read()
+          assert len(data) > 256 and data[:4] == b"\x00PSF", f"Invalid param.sfo ({len(data)} bytes)"
+          print("Verified eboot.bin, app.css, and binary param.sfo")
           PY
 
-      - name: Package final PS4 PKG
+      - name: Try packaging PS4 PKG if packager exists
+        id: pkg
         run: |
           mkdir -p dist
+          PKG_BUILT=0
+
           if command -v pkg-build >/dev/null 2>&1; then
             pkg-build pkg-build/project.gp4 dist/
+            PKG_BUILT=1
           elif [ -f tools/build_pkg_linux.sh ]; then
             chmod +x tools/build_pkg_linux.sh
             ./tools/build_pkg_linux.sh out pkg-build dist
-          else
-            echo "ERROR: No Linux PS4 PKG packager found in runner or repo."
-            echo "Add your PKG packager binary/script (e.g. tools/build_pkg_linux.sh) to emit dist/${CONTENT_ID}.pkg"
-            exit 1
+            PKG_BUILT=1
           fi
 
+          if [ "$PKG_BUILT" -eq 1 ] && compgen -G "dist/*.pkg" > /dev/null; then
+            echo "pkg_ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "pkg_ready=false" >> "$GITHUB_OUTPUT"
+            echo "No Linux PS4 PKG packager found; uploading clean staged bundle instead."
+          fi
+
+      - name: Pack clean staged zip
+        if: steps.pkg.outputs.pkg_ready != 'true'
+        run: |
+          mkdir -p dist
+          zip -r "dist/${CONTENT_ID}-staged.zip" out pkg-build/project.gp4 pkg-build/sce_sys pkg-build/param.sfo
+
       - name: Upload final PKG artifact
-        uses: actions/upload-artifact@v5
+        if: steps.pkg.outputs.pkg_ready == 'true'
+        uses: actions/upload-artifact@v6
         with:
           name: gemini-ps4-pkg-final
           path: dist/*.pkg
+          if-no-files-found: error
+
+      - name: Upload clean staged artifact
+        if: steps.pkg.outputs.pkg_ready != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: gemini-ps4-pkg-staged-clean
+          path: dist/*.zip
           if-no-files-found: error
