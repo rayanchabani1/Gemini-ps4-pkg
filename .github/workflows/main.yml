@@ -21,7 +21,7 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential
+          sudo apt-get install -y build-essential git ca-certificates
 
       - name: Build binary
         run: |
@@ -40,15 +40,8 @@ jobs:
       - name: Package PS4 PKG
         run: |
           mkdir -p dist
-          if command -v pkg-build >/dev/null 2>&1; then
-            pkg-build pkg-build/project.gp4 dist/
-          elif [ -f tools/build_pkg_linux.sh ]; then
-            chmod +x tools/build_pkg_linux.sh
-            ./tools/build_pkg_linux.sh out pkg-build dist
-          else
-            echo "ERROR: No PS4 PKG packager found (pkg-build or tools/build_pkg_linux.sh)."
-            exit 1
-          fi
+          chmod +x tools/build_pkg_linux.sh
+          ./tools/build_pkg_linux.sh out pkg-build dist
           compgen -G "dist/*.pkg" > /dev/null
 
       - name: Upload PKG
