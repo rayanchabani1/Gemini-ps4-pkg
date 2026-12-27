@@ -1,101 +1,44 @@
-name: Build Gemini PS4
-
-on:
-  workflow_dispatch:
-    inputs:
-      publish_release:
-        description: "Create GitHub Release when PKG is built"
-        type: boolean
-        default: false
-  push:
-    branches: [ "main" ]
-
-permissions:
-  contents: write
-
-jobs:
-  build-staged:
-    runs-on: ubuntu-latest
-    env:
-      TITLE_ID: GMNI00001
-      CONTENT_ID: UP0000-GMNI00001_00-GEMINIPKG0000001
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential tar gzip
-
-      - name: Build binary and stage files
-        run: |
-          chmod +x build_pkg.sh
-          ./build_pkg.sh
-          rm -rf out/pkg-build
-
-      - name: Verify inputs
-        run: |
-          test -f out/eboot.bin
-          test -f pkg-build/project.gp4
-          test -f pkg-build/param.sfo
-          test -f pkg-build/sce_sys/icon0.png
-          test -f pkg-build/sce_sys/pic0.png
-
-      - name: Create staged archive
-        run: |
-          mkdir -p dist
-          tar -czf "dist/${CONTENT_ID}-staged.tar.gz" out pkg-build
-
-      - name: Upload staged artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: gemini-ps4-staged
-          path: dist/*-staged.tar.gz
-          if-no-files-found: error
-
-  package-pkg:
+  build-pkg-tool:
     needs: build-staged
     runs-on: ubuntu-latest
-    if: ${{ vars.PKG_TOOL_URL != '' }}
-    env:
-      TITLE_ID: GMNI00001
-      CONTENT_ID: UP0000-GMNI00001_00-GEMINIPKG0000001
-      PKG_TOOL_URL: ${{ vars.PKG_TOOL_URL }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Download staged artifact
-        uses: actions/download-artifact@v6
-        with:
-          name: gemini-ps4-staged
-          path: incoming
-
-      - name: Extract staged files
-        run: |
-          tar -xzf incoming/*-staged.tar.gz
-
-      - name: Install tools and package PKG
+      - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl ca-certificates
-          mkdir -p dist
-          chmod +x tools/build_pkg_linux.sh
-          ./tools/build_pkg_linux.sh out pkg-build dist
-          compgen -G "dist/*.pkg" > /dev/null
+          sudo apt-get install -y build-essential cmake git ninja-build pkg-config
 
-      - name: Upload PKG artifact
+      - name: Try building open-source PS4 PKG tool
+        id: tool
+        run: |
+          set -e
+          mkdir -p /tmp/pkg-src work-tool
+          # جرّب مستودعات مجتمعية معروفة (قد يتغير اسم الفرع أو يفشل التجميع حسب التحديثات)
+          for repo in \
+            "https://github.com/maxton/ps4-pkg.git" \
+            "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git"
+          do
+            rm -rf /tmp/pkg-src/*
+            if GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$repo" /tmp/pkg-src 2>/dev/null; then
+              if [ -f /tmp/pkg-src/CMakeLists.txt ]; then
+                cmake -S /tmp/pkg-src -B /tmp/pkg-src/build -G Ninja && ninja -C /tmp/pkg-src/build || true
+              elif [ -f /tmp/pkg-src/Makefile ]; then
+                make -C /tmp/pkg-src || true
+              fi
+              BIN="$(find /tmp/pkg-src -type f -executable \( -iname '*pkg*' -o -iname '*gp4*' \) | head -n 1 || true)"
+              if [ -n "$BIN" ]; then
+                cp "$BIN" work-tool/pkg-builder
+                chmod +x work-tool/pkg-builder
+                echo "found=1" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            fi
+          done
+          echo "found=0" >> "$GITHUB_OUTPUT"
+          echo "No open-source PKG builder compiled cleanly on ubuntu-latest."
+
+      - name: Upload built tool if available
+        if: steps.tool.outputs.found == '1'
         uses: actions/upload-artifact@v6
         with:
-          name: gemini-ps4-pkg
-          path: dist/*.pkg
-          if-no-files-found: error
-
-      - name: Publish GitHub Release
-        if: ${{ inputs.publish_release }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v0.1.0-${{ github.run_number }}
-          name: Gemini PS4 PKG (build ${{ github.run_number }})
-          files: dist/*.pkg
+          name: ps4-pkg-tool-linux
+          path: work-tool/pkg-builder
