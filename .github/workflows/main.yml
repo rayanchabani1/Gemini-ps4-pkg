@@ -1,34 +1,48 @@
-mkdir -p .github/workflows && cat << 'EOF' > .github/workflows/main.yml
 name: Build PS4 eboot.bin
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: ghcr.io/openorbis/ps4-toolchain:latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Build eboot.bin
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install LLVM (clang + lld) and OpenOrbis v0.5.4
         run: |
-          mkdir -p eboot_src && cd eboot_src
-          cat << 'SRC' > main.c
-          #include <orbis/libkernel.h>
-          #include <orbis/Sysmodule.h>
-          int main(void) {
-            sceSysmoduleLoadModule(0x00A1);
-            for (;;) { sceKernelSleep(10); }
-            return 0;
-          }
-          SRC
-          $OO_PS4_TOOLCHAIN/bin/linux/oo-ld -e _start -o eboot.elf main.c
-          create-fself -in eboot.elf -out eboot.bin --paid 0x3100000000000002 --ptype 1 --app-type 4
-      - uses: actions/upload-artifact@v4
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y clang lld make curl tar
+          mkdir -p "$HOME/openorbis"
+          curl -fL --retry 3 -o /tmp/openorbis.tar.gz \
+            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz
+          tar -xf /tmp/openorbis.tar.gz -C "$HOME/openorbis"
+          SDK_DIR="$(find "$HOME/openorbis" -maxdepth 3 -name link.x -printf '%h\n' | head -n 1)"
+          chmod +x "$SDK_DIR"/bin/linux/*
+          echo "OO_PS4_TOOLCHAIN=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/bin/linux" >> "$GITHUB_PATH"
+
+      - name: Compile, link, and generate eboot.bin
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          clang++ --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables \
+            -march=btver2 -mno-avx -D__ORBIS__ -D__PS4__ -DPS4 -DORBIS \
+            -I"$OO_PS4_TOOLCHAIN/include" -I"$OO_PS4_TOOLCHAIN/include/c++/v1" \
+            -c src/main.cpp -o build/main.o
+          ld.lld -m elf_x86_64 -pie --script "$OO_PS4_TOOLCHAIN/link.x" --eh-frame-hdr \
+            -o build/eboot.elf "$OO_PS4_TOOLCHAIN/lib/crt1.o" build/main.o \
+            -L"$OO_PS4_TOOLCHAIN/lib" -lc -lkernel -lc++
+          create-fself -in build/eboot.elf --out build/debug.oelf \
+            --eboot build/eboot.bin --paid 0x3800000000000011
+
+      - name: Upload eboot.bin artifact
+        uses: actions/upload-artifact@v4
         with:
           name: gemini-eboot
-          path: eboot_src/eboot.bin
-EOF
-git add .github/workflows/main.yml && git commit -m "Fix YAML syntax in main.yml" && git push
+          path: build/eboot.bin
