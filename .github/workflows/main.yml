@@ -1,15 +1,16 @@
-mkdir -p .github/workflows && cat << 'EOF' > .github/workflows/main.yml
 name: Build PS4 eboot.bin
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-    container: ghcr.io/openorbis/ps4-toolchain:latest
+    container:
+      image: ghcr.io/openorbis/ps4-toolchain:latest
     steps:
       - uses: actions/checkout@v4
       - name: Build eboot.bin
@@ -30,5 +31,3 @@ jobs:
         with:
           name: gemini-eboot
           path: eboot_src/eboot.bin
-EOF
-git add .github/workflows/main.yml && git commit -m "Fix YAML syntax in main.yml" && git push
