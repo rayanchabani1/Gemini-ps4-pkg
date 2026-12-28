@@ -1,6 +1,11 @@
-mkdir -p .github/workflows && cat << 'EOF' > .github/workflows/build-eboot.yml
+mkdir -p .github/workflows && cat << 'EOF' > .github/workflows/main.yml
 name: Build PS4 eboot.bin
-on: [workflow_dispatch, push]
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -26,4 +31,4 @@ jobs:
           name: gemini-eboot
           path: eboot_src/eboot.bin
 EOF
-git add .github/workflows/build-eboot.yml && git commit -m "Add PS4 eboot workflow" && git push
+git add .github/workflows/main.yml && git commit -m "Fix YAML syntax in main.yml" && git push
