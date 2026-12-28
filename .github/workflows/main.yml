@@ -1,157 +1,29 @@
-name: Build Gemini PS4
-
-on:
-  workflow_dispatch:
-    inputs:
-      publish_release:
-        description: "Create GitHub Release when PKG is built"
-        type: boolean
-        default: false
-  push:
-    branches: [ "main" ]
-
-permissions:
-  contents: write
-
+mkdir -p .github/workflows && cat << 'EOF' > .github/workflows/build-eboot.yml
+name: Build PS4 eboot.bin
+on: [workflow_dispatch, push]
 jobs:
-  build-staged:
+  build:
     runs-on: ubuntu-latest
-    env:
-      TITLE_ID: GMNI00001
-      CONTENT_ID: UP0000-GMNI00001_00-GEMINIPKG0000001
+    container: ghcr.io/openorbis/ps4-toolchain:latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Install build tools
+      - uses: actions/checkout@v4
+      - name: Build eboot.bin
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential tar gzip
-
-      - name: Build binary and stage files
-        run: |
-          chmod +x build_pkg.sh
-          ./build_pkg.sh
-          rm -rf out/pkg-build
-
-      - name: Verify inputs
-        run: |
-          test -f out/eboot.bin
-          test -f pkg-build/project.gp4
-          test -f pkg-build/param.sfo
-          test -f pkg-build/sce_sys/icon0.png
-          test -f pkg-build/sce_sys/pic0.png
-
-      - name: Create staged archive
-        run: |
-          mkdir -p dist
-          tar -czf "dist/${CONTENT_ID}-staged.tar.gz" out pkg-build
-
-      - name: Upload staged artifact
-        uses: actions/upload-artifact@v6
+          mkdir -p eboot_src && cd eboot_src
+          cat << 'SRC' > main.c
+          #include <orbis/libkernel.h>
+          #include <orbis/Sysmodule.h>
+          int main(void) {
+            sceSysmoduleLoadModule(0x00A1);
+            for (;;) { sceKernelSleep(10); }
+            return 0;
+          }
+          SRC
+          $OO_PS4_TOOLCHAIN/bin/linux/oo-ld -e _start -o eboot.elf main.c
+          create-fself -in eboot.elf -out eboot.bin --paid 0x3100000000000002 --ptype 1 --app-type 4
+      - uses: actions/upload-artifact@v4
         with:
-          name: gemini-ps4-staged
-          path: dist/*-staged.tar.gz
-          if-no-files-found: error
-
-  build-pkg-tool:
-    needs: build-staged
-    runs-on: ubuntu-latest
-    outputs:
-      found: ${{ steps.tool.outputs.found }}
-    steps:
-      - name: Install toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake git ninja-build pkg-config
-
-      - name: Try building open-source PS4 PKG tool
-        id: tool
-        run: |
-          set -euo pipefail
-          mkdir -p /tmp/pkg-src work-tool
-          echo "found=0" > "$GITHUB_OUTPUT"
-
-          for repo in \
-            "https://github.com/maxton/ps4-pkg.git" \
-            "https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain.git"
-          do
-            rm -rf /tmp/pkg-src
-            if GIT_TERMINAL_PROMPT=0 git clone --depth 1 "$repo" /tmp/pkg-src 2>/dev/null; then
-              if [ -f /tmp/pkg-src/CMakeLists.txt ]; then
-                cmake -S /tmp/pkg-src -B /tmp/pkg-src/build -G Ninja && ninja -C /tmp/pkg-src/build || true
-              elif [ -f /tmp/pkg-src/Makefile ]; then
-                make -C /tmp/pkg-src || true
-              fi
-
-              BIN="$(find /tmp/pkg-src -type f -executable \( -iname '*pkg*' -o -iname '*gp4*' \) | head -n 1 || true)"
-              if [ -n "$BIN" ]; then
-                cp "$BIN" work-tool/pkg-builder
-                chmod +x work-tool/pkg-builder
-                echo "found=1" > "$GITHUB_OUTPUT"
-                exit 0
-              fi
-            fi
-          done
-
-          echo "No open-source PKG builder compiled cleanly on ubuntu-latest."
-
-      - name: Upload built tool if available
-        if: steps.tool.outputs.found == '1'
-        uses: actions/upload-artifact@v6
-        with:
-          name: ps4-pkg-tool-linux
-          path: work-tool/pkg-builder
-
-  package-pkg:
-    needs: [ build-staged, build-pkg-tool ]
-    if: needs.build-pkg-tool.outputs.found == '1'
-    runs-on: ubuntu-latest
-    env:
-      TITLE_ID: GMNI00001
-      CONTENT_ID: UP0000-GMNI00001_00-GEMINIPKG0000001
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Download staged artifact
-        uses: actions/download-artifact@v6
-        with:
-          name: gemini-ps4-staged
-          path: incoming-staged
-
-      - name: Download built tool
-        uses: actions/download-artifact@v6
-        with:
-          name: ps4-pkg-tool-linux
-          path: work-tool
-
-      - name: Extract staged files
-        run: |
-          tar -xzf incoming-staged/*-staged.tar.gz
-
-      - name: Install tools and package PKG
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential curl ca-certificates
-          mkdir -p dist
-          chmod +x work-tool/pkg-builder tools/build_pkg_linux.sh
-          export PATH="$PWD/work-tool:$PATH"
-          cp work-tool/pkg-builder /usr/local/bin/pkg-build
-          ./tools/build_pkg_linux.sh out pkg-build dist
-          compgen -G "dist/*.pkg" > /dev/null
-
-      - name: Upload PKG artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: gemini-ps4-pkg
-          path: dist/*.pkg
-          if-no-files-found: error
-
-      - name: Publish GitHub Release
-        if: ${{ inputs.publish_release }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v0.1.0-${{ github.run_number }}
-          name: Gemini PS4 PKG (build ${{ github.run_number }})
-          files: dist/*.pkg
+          name: gemini-eboot
+          path: eboot_src/eboot.bin
+EOF
+git add .github/workflows/build-eboot.yml && git commit -m "Add PS4 eboot workflow" && git push
