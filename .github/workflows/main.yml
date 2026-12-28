@@ -9,12 +9,30 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/openorbis/ps4-toolchain:latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Setup OpenOrbis toolchain
+        run: |
+          set -e
+          mkdir -p /tmp/oo && cd /tmp/oo
+          # جرّب سحب أحدث release رسمي من OpenOrbis-PS4-Toolchain إن وجد
+          RELEASE_URL=$(curl -fsSL https://api.github.com/repos/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest \
+            | grep -oE 'https://[^"]*(linux|ubuntu)[^"]*\.tar\.(gz|xz)' | head -n 1 || true)
+          if [ -n "$RELEASE_URL" ]; then
+            curl -fSL "$RELEASE_URL" -o oo.tar
+            mkdir -p "$HOME/oo"
+            tar -xf oo.tar -C "$HOME/oo" --strip-components=1 || tar -xf oo.tar -C "$HOME/oo"
+            echo "OO_PS4_TOOLCHAIN=$HOME/oo" >> "$GITHUB_ENV"
+            echo "$HOME/oo/bin/linux" >> "$GITHUB_PATH"
+          else
+            echo "No Linux release archive found on OpenOrbis/OpenOrbis-PS4-Toolchain"
+            exit 1
+          fi
+
       - name: Build eboot.bin
         run: |
+          set -e
           mkdir -p eboot_src && cd eboot_src
           cat << 'SRC' > main.c
           #include <orbis/libkernel.h>
@@ -25,8 +43,9 @@ jobs:
             return 0;
           }
           SRC
-          $OO_PS4_TOOLCHAIN/bin/linux/oo-ld -e _start -o eboot.elf main.c
+          oo-ld -e _start -o eboot.elf main.c
           create-fself -in eboot.elf -out eboot.bin --paid 0x3100000000000002 --ptype 1 --app-type 4
+
       - uses: actions/upload-artifact@v4
         with:
           name: gemini-eboot
